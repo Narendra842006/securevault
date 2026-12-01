@@ -13,7 +13,10 @@ async def lifespan(app: FastAPI):
     await init_db()
     print("Database tables initialized successfully.")
     # Initialize FAISS + Sentence-BERT Vector Search
-    search_service.lazy_load()
+    try:
+        search_service.lazy_load()
+    except Exception as e:
+        print(f"[WARNING] Vector search model preload skipped ({e}). Keyword search fallback remains active.")
     yield
     # Shutdown
 

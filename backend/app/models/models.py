@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timezone
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
 from sqlalchemy.orm import declarative_base, sessionmaker
@@ -8,7 +9,8 @@ db_url = settings.DATABASE_URL
 if db_url.startswith("postgresql://"):
     db_url = db_url.replace("postgresql://", "postgresql+asyncpg://", 1)
 
-engine = create_async_engine(db_url, echo=False)
+connect_args = {"timeout": 5} if "postgresql" in db_url else {}
+engine = create_async_engine(db_url, echo=False, connect_args=connect_args)
 AsyncSessionLocal = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 Base = declarative_base()
 
@@ -78,8 +80,19 @@ class AnomalyAlert(Base):
     timestamp = Column(DateTime, default=get_utc_now)
 
 async def init_db():
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    global engine, AsyncSessionLocal
+    try:
+        async def _create():
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+        await asyncio.wait_for(_create(), timeout=6.0)
+    except Exception as e:
+        print(f"[WARNING] Primary database unavailable ({e}). Falling back to local SQLite at {settings.DB_PATH}")
+        sqlite_url = f"sqlite+aiosqlite:///{settings.DB_PATH}"
+        engine = create_async_engine(sqlite_url, echo=False)
+        AsyncSessionLocal = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
 
 async def get_db():
     async with AsyncSessionLocal() as session:

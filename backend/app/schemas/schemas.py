@@ -22,11 +22,13 @@ class TokenResponse(BaseModel):
 
 class DocumentOut(BaseModel):
     id: str
+    user_id: Optional[str] = None
     original_name: str
     file_size: int
     mime_type: str
     category: str
     sensitivity: str
+    content_hash: Optional[str] = None
     pii_summary: Dict[str, Any]
     summary_preview: Optional[str] = None
     is_duplicate: Optional[bool] = False

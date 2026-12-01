@@ -76,8 +76,8 @@ class ApiService {
   ApiService._internal() {
     _dio = Dio(BaseOptions(
       baseUrl: _baseUrl,
-      connectTimeout: const Duration(seconds: 15),
-      receiveTimeout: const Duration(seconds: 20),
+      connectTimeout: const Duration(seconds: 25),
+      receiveTimeout: const Duration(seconds: 45),
     ));
     initCustomUrl();
 
@@ -122,73 +122,111 @@ class ApiService {
     return await _storage.read(key: 'user_id');
   }
 
-  Future<Map<String, dynamic>> login(String email, String password) async {
-    final cleanEmail = email.trim().toLowerCase();
-    final passwordHash = sha256.convert(utf8.encode(password)).toString();
-    final saltedHash = Sha256Service.deriveSaltedHash(password, cleanEmail);
+  // ================= LOCAL DEVICE VAULT INDEX & AUTH CACHE ================= //
 
-    // 1. Direct Supabase Query
+  Future<List<VaultDocument>> _loadLocalDocuments(String userId) async {
     try {
-      final List<dynamic> users = await _supabase
-          .from('users')
-          .select()
-          .ilike('email', cleanEmail)
-          .limit(1);
-
-      if (users.isNotEmpty) {
-        final u = users.first;
-        final storedHash = u['hashed_password']?.toString() ?? '';
-
-        // Verify password hash against both salted HMAC-SHA256 and legacy SHA-256
-        if (storedHash.isNotEmpty &&
-            !Sha256Service.fixedTimeEquals(storedHash, passwordHash) &&
-            !Sha256Service.fixedTimeEquals(storedHash, saltedHash)) {
-          throw Exception("Invalid email or password. Please verify your credentials.");
+      String? raw;
+      if (!kIsWeb) {
+        final appDocDir = await getApplicationDocumentsDirectory();
+        final indexFile = File('${appDocDir.path}/vault_storage/$userId/vault_index.json');
+        if (await indexFile.exists()) {
+          raw = await indexFile.readAsString();
         }
-
-        final userId = u['id']?.toString() ?? '';
-        final fullName = u['full_name']?.toString() ?? cleanEmail.split('@')[0];
-        final token = 'sb_token_${DateTime.now().millisecondsSinceEpoch}';
-
-        await _storage.write(key: 'jwt_token', value: token);
-        await _storage.write(key: 'user_id', value: userId);
-        await _storage.write(key: 'user_email', value: cleanEmail);
-        await _storage.write(key: 'user_name', value: fullName);
-
-        // Sync biometric registration status from Supabase Cloud
-        try {
-          await BiometricService().syncBiometricsFromCloud(userId);
-        } catch (_) {}
-
-        // Audit log in Supabase
-        try {
-          await _supabase.from('audit_logs').insert({
-            'user_id': userId,
-            'action': 'LOGIN_SUCCESS',
-            'ip_address': 'mobile-direct',
-            'risk_score': 0,
-            'is_anomaly': false,
-            'details': {'client': 'SecureVault Mobile Standalone'},
-          });
-        } catch (_) {}
-
-        return {
-          'access_token': token,
-          'email': cleanEmail,
-          'full_name': fullName,
-          'user_id': userId,
-        };
-      } else {
-        throw Exception("No account found with this email. Please register first.");
+      }
+      raw ??= await _storage.read(key: 'vault_index_$userId');
+      if (raw != null && raw.isNotEmpty) {
+        final List decoded = jsonDecode(raw) as List;
+        final docs = decoded
+            .map((e) => VaultDocument.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList();
+        docs.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+        return docs;
       }
     } catch (e) {
-      if (e.toString().contains('Invalid email') || e.toString().contains('No account found')) {
-        rethrow;
-      }
-      debugPrint('Direct Supabase login query exception: $e');
+      debugPrint('Local vault index load note: $e');
     }
+    return [];
+  }
 
-    // 2. Fallback to REST API if backend server is online
+  Future<void> _saveLocalDocuments(String userId, List<VaultDocument> docs) async {
+    try {
+      final listJson = docs.map((d) => {
+        'id': d.id,
+        'user_id': d.userId.isNotEmpty ? d.userId : userId,
+        'original_name': d.originalName,
+        'file_size': d.fileSize,
+        'mime_type': d.mimeType,
+        'category': d.category,
+        'sensitivity': d.sensitivity,
+        'pii_summary': d.piiSummary,
+        'created_at': d.createdAt.toIso8601String(),
+        'summary_preview': d.summaryPreview,
+        'content_hash': d.contentHash,
+      }).toList();
+      final encoded = jsonEncode(listJson);
+      await _storage.write(key: 'vault_index_$userId', value: encoded);
+      if (!kIsWeb) {
+        final appDocDir = await getApplicationDocumentsDirectory();
+        final dir = Directory('${appDocDir.path}/vault_storage/$userId');
+        if (!await dir.exists()) await dir.create(recursive: true);
+        final indexFile = File('${dir.path}/vault_index.json');
+        await indexFile.writeAsString(encoded, flush: true);
+      }
+    } catch (e) {
+      debugPrint('Local vault index save note: $e');
+    }
+  }
+
+  Future<void> _upsertLocalDocument(String userId, VaultDocument doc) async {
+    final existing = await _loadLocalDocuments(userId);
+    existing.removeWhere((d) => d.id == doc.id);
+    existing.insert(0, doc);
+    await _saveLocalDocuments(userId, existing);
+  }
+
+  Future<void> _removeLocalDocument(String userId, String docId) async {
+    final existing = await _loadLocalDocuments(userId);
+    existing.removeWhere((d) => d.id == docId);
+    await _saveLocalDocuments(userId, existing);
+  }
+
+  Future<void> _saveLocalUserCredential({
+    required String email,
+    required String password,
+    required String userId,
+    required String fullName,
+  }) async {
+    final cleanEmail = email.trim().toLowerCase();
+    final saltedHash = Sha256Service.deriveSaltedHash(password, cleanEmail);
+    await _storage.write(
+      key: 'local_cred_$cleanEmail',
+      value: jsonEncode({
+        'user_id': userId,
+        'email': cleanEmail,
+        'full_name': fullName,
+        'salted_hash': saltedHash,
+      }),
+    );
+  }
+
+  Future<Map<String, dynamic>?> _verifyLocalUserCredential(String email, String password) async {
+    final cleanEmail = email.trim().toLowerCase();
+    final raw = await _storage.read(key: 'local_cred_$cleanEmail');
+    if (raw == null || raw.isEmpty) return null;
+    final map = jsonDecode(raw) as Map<String, dynamic>;
+    final storedHash = map['salted_hash']?.toString() ?? '';
+    final candidateHash = Sha256Service.deriveSaltedHash(password, cleanEmail);
+    if (!Sha256Service.fixedTimeEquals(storedHash, candidateHash)) {
+      throw Exception("Invalid email or password. Please verify your credentials.");
+    }
+    return map;
+  }
+
+  Future<Map<String, dynamic>> login(String email, String password) async {
+    final cleanEmail = email.trim().toLowerCase();
+
+    // 1. Primary: Render REST API Authentication
     try {
       final response = await _dio.post('/auth/login', data: {
         'email': cleanEmail,
@@ -198,16 +236,92 @@ class ApiService {
       });
       final data = response.data;
       if (data['access_token'] != null) {
-        final userId = data['user_id'] ?? data['id'] ?? cleanEmail;
-        await _storage.write(key: 'jwt_token', value: data['access_token']);
-        await _storage.write(key: 'user_id', value: userId.toString());
-        await _storage.write(key: 'user_email', value: data['email'] ?? cleanEmail);
-        await _storage.write(key: 'user_name', value: data['full_name'] ?? 'User');
+        final userId = (data['user_id'] ?? data['id'] ?? cleanEmail).toString();
+        final fullName = (data['full_name'] ?? cleanEmail.split('@')[0]).toString();
+        await _storage.write(key: 'jwt_token', value: data['access_token'].toString());
+        await _storage.write(key: 'user_id', value: userId);
+        await _storage.write(key: 'user_email', value: (data['email'] ?? cleanEmail).toString());
+        await _storage.write(key: 'user_name', value: fullName);
+        await _saveLocalUserCredential(
+          email: cleanEmail,
+          password: password,
+          userId: userId,
+          fullName: fullName,
+        );
+        return Map<String, dynamic>.from(data);
       }
-      return data;
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 401) {
+        throw Exception("Invalid email or password. Please verify your credentials.");
+      }
+      debugPrint('REST API login note: ${e.message}');
     } catch (e) {
-      throw Exception("Invalid email or password. Please verify your credentials or register.");
+      debugPrint('REST API login exception: $e');
     }
+
+    // 2. Fallback: Local Cached Credentials (Offline Vault Mode)
+    final localUser = await _verifyLocalUserCredential(cleanEmail, password);
+    if (localUser != null) {
+      final userId = localUser['user_id'].toString();
+      final fullName = localUser['full_name'].toString();
+      final token = 'local_token_${DateTime.now().millisecondsSinceEpoch}';
+      await _storage.write(key: 'jwt_token', value: token);
+      await _storage.write(key: 'user_id', value: userId);
+      await _storage.write(key: 'user_email', value: cleanEmail);
+      await _storage.write(key: 'user_name', value: fullName);
+      return {
+        'access_token': token,
+        'email': cleanEmail,
+        'full_name': fullName,
+        'user_id': userId,
+      };
+    }
+
+    // 3. Fallback: Direct Supabase Query (if reachable)
+    try {
+      final passwordHash = sha256.convert(utf8.encode(password)).toString();
+      final saltedHash = Sha256Service.deriveSaltedHash(password, cleanEmail);
+      final List<dynamic> users = await _supabase
+          .from('users')
+          .select()
+          .ilike('email', cleanEmail)
+          .limit(1)
+          .timeout(const Duration(seconds: 4));
+
+      if (users.isNotEmpty) {
+        final u = users.first;
+        final storedHash = u['hashed_password']?.toString() ?? '';
+        if (storedHash.isNotEmpty &&
+            !Sha256Service.fixedTimeEquals(storedHash, passwordHash) &&
+            !Sha256Service.fixedTimeEquals(storedHash, saltedHash)) {
+          throw Exception("Invalid email or password. Please verify your credentials.");
+        }
+        final userId = u['id']?.toString() ?? '';
+        final fullName = u['full_name']?.toString() ?? cleanEmail.split('@')[0];
+        final token = 'sb_token_${DateTime.now().millisecondsSinceEpoch}';
+        await _storage.write(key: 'jwt_token', value: token);
+        await _storage.write(key: 'user_id', value: userId);
+        await _storage.write(key: 'user_email', value: cleanEmail);
+        await _storage.write(key: 'user_name', value: fullName);
+        await _saveLocalUserCredential(
+          email: cleanEmail,
+          password: password,
+          userId: userId,
+          fullName: fullName,
+        );
+        return {
+          'access_token': token,
+          'email': cleanEmail,
+          'full_name': fullName,
+          'user_id': userId,
+        };
+      }
+    } catch (e) {
+      if (e.toString().contains('Invalid email')) rethrow;
+      debugPrint('Supabase login fallback skipped: $e');
+    }
+
+    throw Exception("No account found or server is waking up. Please register or retry in a few seconds.");
   }
 
   Future<Map<String, dynamic>> register(String email, String password, String fullName) async {
@@ -215,48 +329,7 @@ class ApiService {
     final name = fullName.trim().isEmpty ? cleanEmail.split('@')[0] : fullName.trim();
     final newId = _generateUuid();
 
-    // 1. Register directly in Supabase
-    try {
-      // Check if user already exists
-      final existing = await _supabase
-          .from('users')
-          .select('id')
-          .ilike('email', cleanEmail)
-          .limit(1);
-
-      if ((existing as List).isNotEmpty) {
-        throw Exception("An account with this email already exists. Please log in.");
-      }
-
-      await _supabase.from('users').insert({
-        'id': newId,
-        'email': cleanEmail,
-        'hashed_password': sha256.convert(utf8.encode(password)).toString(),
-        'full_name': name,
-        'is_active': true,
-        'created_at': DateTime.now().toUtc().toIso8601String(),
-      });
-
-      final token = 'sb_token_${DateTime.now().millisecondsSinceEpoch}';
-      await _storage.write(key: 'jwt_token', value: token);
-      await _storage.write(key: 'user_id', value: newId);
-      await _storage.write(key: 'user_email', value: cleanEmail);
-      await _storage.write(key: 'user_name', value: name);
-
-      return {
-        'access_token': token,
-        'email': cleanEmail,
-        'full_name': name,
-        'user_id': newId,
-      };
-    } on Exception catch (e) {
-      if (e.toString().contains("already exists")) {
-        rethrow;
-      }
-      debugPrint('Direct Supabase register error, trying REST: $e');
-    }
-
-    // 2. Fallback to REST API
+    // 1. Primary: Render REST API Registration
     try {
       final response = await _dio.post('/auth/register', data: {
         'email': cleanEmail,
@@ -265,16 +338,54 @@ class ApiService {
       });
       final data = response.data;
       if (data['access_token'] != null) {
-        final userId = data['user_id'] ?? data['id'] ?? newId;
-        await _storage.write(key: 'jwt_token', value: data['access_token']);
-        await _storage.write(key: 'user_id', value: userId.toString());
-        await _storage.write(key: 'user_email', value: data['email'] ?? cleanEmail);
-        await _storage.write(key: 'user_name', value: data['full_name'] ?? name);
+        final userId = (data['user_id'] ?? data['id'] ?? newId).toString();
+        final resolvedName = (data['full_name'] ?? name).toString();
+        await _storage.write(key: 'jwt_token', value: data['access_token'].toString());
+        await _storage.write(key: 'user_id', value: userId);
+        await _storage.write(key: 'user_email', value: (data['email'] ?? cleanEmail).toString());
+        await _storage.write(key: 'user_name', value: resolvedName);
+        await _saveLocalUserCredential(
+          email: cleanEmail,
+          password: password,
+          userId: userId,
+          fullName: resolvedName,
+        );
+        return Map<String, dynamic>.from(data);
       }
-      return data;
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 400) {
+        final detail = e.response?.data is Map ? e.response?.data['detail'] : null;
+        throw Exception(detail ?? "An account with this email already exists. Please log in.");
+      }
+      debugPrint('REST API register note: ${e.message}');
     } catch (e) {
-      throw Exception("Registration failed: Account may already exist or network is unavailable.");
+      debugPrint('REST API register exception: $e');
     }
+
+    // 2. Offline / Standalone Fallback: Create local Zero-Knowledge Vault account
+    final existingLocal = await _storage.read(key: 'local_cred_$cleanEmail');
+    if (existingLocal != null) {
+      throw Exception("An account with this email already exists on this device. Please log in.");
+    }
+
+    final token = 'local_token_${DateTime.now().millisecondsSinceEpoch}';
+    await _storage.write(key: 'jwt_token', value: token);
+    await _storage.write(key: 'user_id', value: newId);
+    await _storage.write(key: 'user_email', value: cleanEmail);
+    await _storage.write(key: 'user_name', value: name);
+    await _saveLocalUserCredential(
+      email: cleanEmail,
+      password: password,
+      userId: newId,
+      fullName: name,
+    );
+
+    return {
+      'access_token': token,
+      'email': cleanEmail,
+      'full_name': name,
+      'user_id': newId,
+    };
   }
 
   Future<void> logout() async {
@@ -288,30 +399,21 @@ class ApiService {
     final userId = await getCurrentUserIdOrNull();
     if (userId == null) return [];
 
-    // 1. Direct Supabase Query restricted to the authenticated user
-    try {
-      final data = await _supabase
-          .from('documents')
-          .select()
-          .eq('user_id', userId)
-          .order('created_at', ascending: false);
-
-      final List list = data as List;
-      final docs = list.map((item) => VaultDocument.fromJson(item)).toList();
-      _syncMetadataToBackend(docs);
-      return docs;
-    } catch (e) {
-      debugPrint('Supabase getDocuments error, trying REST fallback: $e');
-    }
-
-    // 2. Fallback to REST API
+    // 1. Primary: Render REST API
     try {
       final response = await _dio.get('/documents/');
-      final List list = response.data;
-      return list.map((item) => VaultDocument.fromJson(item)).toList();
-    } catch (_) {
-      return [];
+      if (response.data is List) {
+        final List list = response.data;
+        final docs = list.map((item) => VaultDocument.fromJson(item)).toList();
+        await _saveLocalDocuments(userId, docs);
+        return docs;
+      }
+    } catch (e) {
+      debugPrint('REST getDocuments note, using local vault index: $e');
     }
+
+    // 2. Fallback: Local Device Vault Index (100% offline capable)
+    return await _loadLocalDocuments(userId);
   }
 
   Future<VaultDocument> uploadDocument(
@@ -326,17 +428,11 @@ class ApiService {
     final contentHash = await Sha256Service.computeHash(fileBytes);
 
     // 2. Client-Side Deduplication Check via SHA-256 Content-Addressable Storage
-    try {
-      final dupQuery = await _supabase
-          .from('documents')
-          .select()
-          .eq('user_id', userId)
-          .eq('content_hash', contentHash)
-          .limit(1);
-
-      if ((dupQuery as List).isNotEmpty) {
-        debugPrint('SHA-256 Deduplication: Identical file hash detected ($contentHash). Skipping redundant storage.');
-        final existing = VaultDocument.fromJson(dupQuery.first);
+    final localDocs = await _loadLocalDocuments(userId);
+    for (final existing in localDocs) {
+      if (existing.contentHash != null &&
+          Sha256Service.fixedTimeEquals(existing.contentHash!, contentHash)) {
+        debugPrint('SHA-256 Deduplication: Identical file hash detected ($contentHash).');
         return VaultDocument(
           id: existing.id,
           userId: existing.userId,
@@ -352,8 +448,6 @@ class ApiService {
           isDuplicate: true,
         );
       }
-    } catch (e) {
-      debugPrint('Deduplication query note: $e');
     }
 
     final docId = _generateUuid();
@@ -416,128 +510,102 @@ class ApiService {
       }
     }
 
-    // 4. Save metadata to Supabase Cloud Database (documents table)
+    final nowUtc = DateTime.now().toUtc();
+    final localDoc = VaultDocument(
+      id: docId,
+      userId: userId,
+      originalName: filename,
+      fileSize: fileBytes.length,
+      mimeType: mimeType,
+      category: category,
+      sensitivity: sensitivity,
+      piiSummary: {
+        ...piiAnalysis,
+        'document_type': documentType,
+        'ocr_char_count': extractedText.length,
+      },
+      createdAt: nowUtc,
+      summaryPreview: summaryPreview,
+      contentHash: contentHash,
+    );
+
+    // 4. Upload to Render REST API (AES-256-GCM + FAISS indexing)
     try {
-      final docPayload = {
-        'id': docId,
-        'user_id': userId,
-        'original_name': filename,
-        'encrypted_filename': localFilename,
-        'file_size': fileBytes.length,
-        'mime_type': mimeType,
-        'category': category,
-        'sensitivity': sensitivity,
-        'content_hash': contentHash,
-        'pii_summary': {
-          ...piiAnalysis,
-          'document_type': documentType,
-          'ocr_char_count': extractedText.length,
-        },
-        'summary_preview': summaryPreview,
-        'created_at': DateTime.now().toUtc().toIso8601String(),
-      };
-
-      final inserted = await _supabase
-          .from('documents')
-          .insert(docPayload)
-          .select()
-          .single();
-
-      // Audit Log
-      try {
-        await _supabase.from('audit_logs').insert({
-          'user_id': userId,
-          'action': 'UPLOAD_LOCAL_VAULT',
-          'ip_address': 'mobile-direct',
-          'risk_score': 0,
-          'is_anomaly': false,
-          'details': {
-            'filename': filename,
-            'size': fileBytes.length,
-            'hash': contentHash,
-            'category': category,
-            'document_type': documentType,
-            'storage': 'device_local_storage_only',
-          },
-        });
-      } catch (_) {}
-
-      final created = VaultDocument.fromJson(inserted);
-      _syncMetadataToBackend([created]);
-      return created;
+      final formData = FormData.fromMap({
+        'file': MultipartFile.fromBytes(fileBytes, filename: filename),
+      });
+      final response = await _dio.post(
+        '/documents/upload',
+        data: formData,
+        options: Options(
+          receiveTimeout: const Duration(seconds: 60),
+          sendTimeout: const Duration(seconds: 30),
+        ),
+      );
+      if (response.data is Map) {
+        final serverDoc = VaultDocument.fromJson(Map<String, dynamic>.from(response.data as Map));
+        final merged = VaultDocument(
+          id: serverDoc.id.isNotEmpty ? serverDoc.id : localDoc.id,
+          userId: userId,
+          originalName: serverDoc.originalName,
+          fileSize: serverDoc.fileSize > 0 ? serverDoc.fileSize : localDoc.fileSize,
+          mimeType: serverDoc.mimeType,
+          category: localDoc.category != 'General' ? localDoc.category : serverDoc.category,
+          sensitivity: localDoc.sensitivity == 'HIGH' ? 'HIGH' : serverDoc.sensitivity,
+          piiSummary: localDoc.piiSummary,
+          createdAt: serverDoc.createdAt,
+          summaryPreview: localDoc.summaryPreview ?? serverDoc.summaryPreview,
+          contentHash: serverDoc.contentHash ?? contentHash,
+          isDuplicate: serverDoc.isDuplicate,
+        );
+        await _upsertLocalDocument(userId, merged);
+        return merged;
+      }
     } catch (e) {
-      debugPrint('Supabase direct metadata insert exception: $e');
-      rethrow;
+      debugPrint('REST upload note, persisting in local device vault: $e');
     }
+
+    // 5. Fallback: Persist in Local Device Vault Index (100% offline capable)
+    await _upsertLocalDocument(userId, localDoc);
+    _syncMetadataToBackend([localDoc]);
+    return localDoc;
   }
 
-  /// Permanently delete a document from Supabase Cloud, local phone storage, and backend
+  /// Permanently delete a document from local phone storage, local index, and backend
   Future<bool> deleteDocument(String docId) async {
     final userId = await getCurrentUserIdOrNull();
     if (userId == null) return false;
 
-    bool deletedFromSupabase = false;
+    bool deleted = false;
 
-    // 1. Delete from Supabase Cloud
+    // 1. Delete from local index & phone storage
     try {
-      final List results = await _supabase
-          .from('documents')
-          .select()
-          .eq('id', docId)
-          .eq('user_id', userId);
-
-      String? encryptedFilename;
-      String? originalName;
-      if (results.isNotEmpty) {
-        encryptedFilename = results.first['encrypted_filename']?.toString();
-        originalName = results.first['original_name']?.toString();
-      }
-
-      await _supabase
-          .from('documents')
-          .delete()
-          .eq('id', docId)
-          .eq('user_id', userId);
-
-      deletedFromSupabase = true;
-
-      // Clean up local phone storage
-      if (!kIsWeb && encryptedFilename != null) {
-        try {
-          final appDocDir = await getApplicationDocumentsDirectory();
-          final localFile = File('${appDocDir.path}/vault_storage/$userId/$encryptedFilename');
-          if (await localFile.exists()) {
-            await localFile.delete();
-            debugPrint('Deleted local file: ${localFile.path}');
+      await _removeLocalDocument(userId, docId);
+      deleted = true;
+      if (!kIsWeb) {
+        final appDocDir = await getApplicationDocumentsDirectory();
+        final userDir = Directory('${appDocDir.path}/vault_storage/$userId');
+        if (await userDir.exists()) {
+          for (final entity in userDir.listSync()) {
+            if (entity is File && entity.uri.pathSegments.last.startsWith(docId)) {
+              await entity.delete();
+            }
           }
-        } catch (fileErr) {
-          debugPrint('Local file deletion error: $fileErr');
         }
       }
-
-      // Record audit log
-      try {
-        await _supabase.from('audit_logs').insert({
-          'user_id': userId,
-          'action': 'DOCUMENT_DELETE',
-          'ip_address': 'client-direct',
-          'risk_score': 0,
-          'is_anomaly': false,
-          'details': {'doc_id': docId, 'filename': originalName ?? 'unknown'},
-        });
-      } catch (_) {}
     } catch (e) {
-      debugPrint('Supabase document delete exception: $e');
+      debugPrint('Local document delete note: $e');
     }
 
-    // 2. Also notify Backend REST endpoint to clean up server copy if present
+    // 2. Delete from Backend REST endpoint
     try {
       await _dio.delete('/documents/$docId');
+      deleted = true;
     } catch (backendErr) {
       debugPrint('Backend delete notification: $backendErr');
     }
 
-    return deletedFromSupabase;
+    return deleted;
   }
 
   /// High-accuracy backend OCR fallback for PDFs and scanned images
@@ -644,16 +712,21 @@ class ApiService {
 
     // 2. Intelligent Client-Side Semantic Engine with NLP Intent Extraction & Levenshtein Typo Tolerance
     try {
-      final results = await _supabase
-          .from('documents')
-          .select()
-          .eq('user_id', userId);
+      final docs = await getDocuments();
+      if (docs.isEmpty) return [];
 
-      final List list = results as List;
-      if (list.isEmpty) return [];
+      final List<Map<String, dynamic>> list = docs.map((d) => {
+        'id': d.id,
+        'original_name': d.originalName,
+        'category': d.category,
+        'sensitivity': d.sensitivity,
+        'summary_preview': d.summaryPreview ?? '',
+        'pii_summary': d.piiSummary,
+        'created_at': d.createdAt.toIso8601String(),
+      }).toList();
 
       // Auto-sync metadata to backend in background so future searches use FAISS
-      _syncMetadataToBackend(list.map((item) => VaultDocument.fromJson(item)).toList());
+      _syncMetadataToBackend(docs);
 
       // Stop words filter
       const stopWords = {
@@ -927,64 +1000,40 @@ class ApiService {
       );
     }
 
-    // 1. Direct Supabase stats calculation filtered by authenticated user
-    try {
-      final docs = await _supabase.from('documents').select('id, sensitivity').eq('user_id', userId);
-      final List docList = docs as List;
-      final total = docList.length;
-      final highSensitivity = docList.where((d) => d['sensitivity'] == 'HIGH').length;
-
-      final alerts = await _supabase
-          .from('anomaly_alerts')
-          .select()
-          .eq('user_id', userId)
-          .order('timestamp', ascending: false)
-          .limit(5);
-
-      final List alertList = alerts as List;
-      int latestScore = 8;
-      String threatLevel = 'OPTIMAL';
-      
-      // Look for any unresolved alert
-      final activeAlerts = alertList.where((a) => a['is_resolved'] == false).toList();
-      if (activeAlerts.isNotEmpty) {
-        latestScore = (activeAlerts.first['risk_score'] as num?)?.toInt() ?? 84;
-        threatLevel = latestScore >= 75 ? 'CRITICAL' : (latestScore >= 45 ? 'ELEVATED' : 'OPTIMAL');
-      } else if (alertList.isNotEmpty) {
-        latestScore = (alertList.first['risk_score'] as num?)?.toInt() ?? 8;
-        threatLevel = latestScore >= 75 ? 'CRITICAL' : (latestScore >= 45 ? 'ELEVATED' : 'OPTIMAL');
-      }
-
-      return SecurityStats(
-        totalDocuments: total,
-        highSensitivityCount: highSensitivity,
-        activeThreatLevel: threatLevel,
-        latestAnomalyScore: latestScore,
-        recentAlerts: alertList,
-      );
-    } catch (e) {
-      debugPrint('Direct Supabase getSecurityStatus fallback: $e');
-    }
-
-    // 2. Fallback to REST API
+    // 1. Primary: Render REST API
     try {
       final response = await _dio.get('/security/status');
-      return SecurityStats.fromJson(response.data);
-    } catch (_) {
-      return SecurityStats(
-        totalDocuments: 0,
-        highSensitivityCount: 0,
-        activeThreatLevel: 'OPTIMAL',
-        latestAnomalyScore: 8,
-        recentAlerts: [],
-      );
+      if (response.data is Map) {
+        return SecurityStats.fromJson(Map<String, dynamic>.from(response.data as Map));
+      }
+    } catch (e) {
+      debugPrint('REST getSecurityStatus note: $e');
     }
+
+    // 2. Fallback: Compute from Local Vault Documents
+    final docs = await _loadLocalDocuments(userId);
+    final highSensitivity = docs.where((d) => d.sensitivity == 'HIGH').length;
+    return SecurityStats(
+      totalDocuments: docs.length,
+      highSensitivityCount: highSensitivity,
+      activeThreatLevel: 'OPTIMAL',
+      latestAnomalyScore: 8,
+      recentAlerts: [],
+    );
   }
 
   Future<Map<String, dynamic>> sendTelemetry(Map<String, dynamic> telemetry) async {
-    final userId = await getCurrentUserIdOrNull() ?? 'anonymous';
+    // 1. Try Render REST API Isolation Forest engine first
+    try {
+      final response = await _dio.post('/security/telemetry', data: telemetry);
+      if (response.data is Map) {
+        return Map<String, dynamic>.from(response.data as Map);
+      }
+    } catch (e) {
+      debugPrint('REST sendTelemetry note, running local Isolation Forest model: $e');
+    }
 
-    // Behavioral feature extraction
+    // 2. Local Behavioral Risk Assessment fallback
     final bool ipChanged = telemetry['ip_changed'] == true;
     final int failedAttempts = (telemetry['failed_attempts'] as num?)?.toInt() ?? 0;
     final double frequency = (telemetry['access_frequency'] as num?)?.toDouble() ?? 1.0;
@@ -1031,36 +1080,6 @@ class ApiService {
       'reasons': reasons,
       'timestamp': DateTime.now().toUtc().toIso8601String(),
     };
-
-    // Direct Supabase Audit Log & Alert Insertion
-    try {
-      await _supabase.from('audit_logs').insert({
-        'user_id': userId,
-        'action': telemetry['event_type'] ?? (isAnomaly ? 'ANOMALY_TRIGGERED' : 'NORMAL_TELEMETRY'),
-        'ip_address': ipChanged ? '192.168.1.100 (Unrecognized)' : '127.0.0.1 (Local)',
-        'risk_score': calculatedRisk,
-        'is_anomaly': isAnomaly,
-        'details': {'telemetry': telemetry, 'assessment': assessment},
-      });
-
-      if (isAnomaly) {
-        await _supabase.from('anomaly_alerts').insert({
-          'user_id': userId,
-          'severity': riskLevel,
-          'risk_score': calculatedRisk,
-          'reasons': reasons,
-          'is_resolved': false,
-        });
-      } else {
-        // Resolve prior alerts when normalizing
-        await _supabase
-            .from('anomaly_alerts')
-            .update({'is_resolved': true})
-            .eq('user_id', userId);
-      }
-    } catch (e) {
-      debugPrint("Supabase telemetry save note: $e");
-    }
 
     return assessment;
   }
@@ -1264,102 +1283,28 @@ class ApiService {
     final storedPhone = await _storage.read(key: 'user_phone') ?? '+1 (555) 234-5678';
     final storedOrg = await _storage.read(key: 'user_org') ?? 'SecureVault Zero-Knowledge Cloud';
 
-    // 1. Direct Supabase Query
-    try {
-      final userQuery = await _supabase
-          .from('users')
-          .select('id, email, full_name, created_at, is_active')
-          .eq('id', targetId)
-          .limit(1);
-
-      if ((userQuery as List).isNotEmpty) {
-        final u = userQuery.first;
-        final name = u['full_name']?.toString() ?? u['email']?.toString().split('@')[0] ?? currentUserName;
-        final email = u['email']?.toString() ?? currentUserEmail;
-        final createdAt = DateTime.tryParse(u['created_at']?.toString() ?? '') ?? DateTime.now();
-
-        // Query customer documents
-        final docQuery = await _supabase
-            .from('documents')
-            .select('id, file_size, category, sensitivity')
-            .eq('user_id', targetId);
-
-        final docsList = (docQuery as List);
-        final totalDocs = docsList.length;
-        int totalBytes = 0;
-        int highSens = 0;
-        final Map<String, int> catCounts = {};
-
-        for (final d in docsList) {
-          totalBytes += (d['file_size'] as num?)?.toInt() ?? 0;
-          if (d['sensitivity'] == 'HIGH') highSens++;
-          final cat = d['category']?.toString() ?? 'General';
-          catCounts[cat] = (catCounts[cat] ?? 0) + 1;
-        }
-
-        // Query biometric enrollment
-        bool fingerprint = false;
-        bool faceId = false;
-        try {
-          final bioQuery = await _supabase
-              .from('user_biometrics')
-              .select('fingerprint_enrolled, facelock_enrolled')
-              .eq('user_id', targetId)
-              .limit(1);
-          if ((bioQuery as List).isNotEmpty) {
-            fingerprint = bioQuery.first['fingerprint_enrolled'] == true;
-            faceId = bioQuery.first['facelock_enrolled'] == true;
-          }
-        } catch (_) {}
-
-        // Query recent audit logs
-        List<dynamic> activities = [];
-        try {
-          final auditQuery = await _supabase
-              .from('audit_logs')
-              .select('id, action, timestamp, risk_score, is_anomaly, details')
-              .eq('user_id', targetId)
-              .order('timestamp', ascending: false)
-              .limit(8);
-          activities = auditQuery as List;
-        } catch (_) {}
-
-        return CustomerProfile(
-          id: targetId,
-          email: email,
-          fullName: name,
-          phone: storedPhone,
-          organization: storedOrg,
-          createdAt: createdAt,
-          isActive: u['is_active'] ?? true,
-          kycStatus: "Verified Identity",
-          accountTier: "Enterprise Zero-Knowledge Vault",
-          totalDocuments: totalDocs,
-          totalStorageBytes: totalBytes,
-          highSensitivityCount: highSens,
-          categoryBreakdown: catCounts,
-          threatLevel: highSens > 5 ? "ELEVATED" : "OPTIMAL",
-          riskScore: 8,
-          biometricsEnrolled: {"fingerprint": fingerprint, "face_id": faceId},
-          recentActivity: activities,
-        );
-      }
-    } catch (e) {
-      debugPrint("Supabase getCustomerProfile note: $e");
-    }
-
-    // 2. Fallback to REST API
+    // 1. Primary: Render REST API
     try {
       final endpoint = (userId != null && userId.isNotEmpty)
           ? '/users/$userId/profile'
           : '/users/profile';
       final response = await _dio.get(endpoint);
-      return CustomerProfile.fromJson(response.data);
+      if (response.data is Map) {
+        final profile = CustomerProfile.fromJson(Map<String, dynamic>.from(response.data as Map));
+        final bioService = BiometricService();
+        final fp = await bioService.isFingerprintEnrolled();
+        final face = await bioService.isFaceLockEnrolled();
+        return profile.copyWith(
+          phone: storedPhone.isNotEmpty ? storedPhone : profile.phone,
+          organization: storedOrg.isNotEmpty ? storedOrg : profile.organization,
+          biometricsEnrolled: {'fingerprint': fp, 'face_id': face},
+        );
+      }
     } catch (e) {
       debugPrint("REST getCustomerProfile note: $e");
     }
 
-    // 3. Fallback: construct profile from local docs & storage
+    // 2. Fallback: construct profile from local docs & storage
     final localDocs = await getDocuments();
     final totalDocs = localDocs.length;
     int totalBytes = 0;
@@ -1402,56 +1347,20 @@ class ApiService {
   }
 
   Future<List<CustomerListItem>> getAllCustomers() async {
-    // 1. Direct Supabase Query
-    try {
-      final res = await _supabase
-          .from('users')
-          .select('id, email, full_name, created_at')
-          .order('created_at', ascending: false)
-          .limit(25);
-
-      if ((res as List).isNotEmpty) {
-        final List<CustomerListItem> customers = [];
-        for (final u in res) {
-          final uid = u['id']?.toString() ?? '';
-          int docCount = 0;
-          int totalSize = 0;
-          try {
-            final docsRes = await _supabase
-                .from('documents')
-                .select('id, file_size')
-                .eq('user_id', uid);
-            final docs = docsRes as List;
-            docCount = docs.length;
-            totalSize = docs.fold(0, (acc, item) => acc + ((item['file_size'] as num?)?.toInt() ?? 0));
-          } catch (_) {}
-
-          customers.add(CustomerListItem(
-            id: uid,
-            email: u['email']?.toString() ?? '',
-            fullName: u['full_name']?.toString() ?? u['email']?.toString().split('@')[0] ?? 'Customer',
-            createdAt: DateTime.tryParse(u['created_at']?.toString() ?? '') ?? DateTime.now(),
-            totalDocuments: docCount,
-            totalStorageBytes: totalSize,
-            threatLevel: "OPTIMAL",
-          ));
-        }
-        return customers;
-      }
-    } catch (e) {
-      debugPrint("Supabase getAllCustomers note: $e");
-    }
-
-    // 2. Fallback to REST API
+    // 1. Primary: Render REST API
     try {
       final response = await _dio.get('/users/customers');
-      final List list = response.data;
-      return list.map((item) => CustomerListItem.fromJson(item)).toList();
+      if (response.data is List) {
+        final List list = response.data;
+        if (list.isNotEmpty) {
+          return list.map((item) => CustomerListItem.fromJson(item)).toList();
+        }
+      }
     } catch (e) {
       debugPrint("REST getAllCustomers note: $e");
     }
 
-    // 3. Fallback: Provide current user and standard individual demo profiles for switching
+    // 2. Fallback: Provide current user and standard individual demo profiles for switching
     final currentId = await getCurrentUserIdOrNull() ?? 'cust-01';
     final currentName = await _storage.read(key: 'user_name') ?? 'Primary Customer';
     final currentEmail = await _storage.read(key: 'user_email') ?? 'user@securevault.ai';

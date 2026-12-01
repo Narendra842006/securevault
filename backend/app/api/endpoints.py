@@ -307,17 +307,20 @@ async def upload_document(
     with open(encrypted_filepath, "wb") as f:
         f.write(encrypted_bytes)
 
-    # Step 4: Add to FAISS Vector Search Index
-    search_service.add_document(
-        doc_id=doc_id,
-        text=extracted_text,
-        metadata={
-            "original_name": file.filename,
-            "category": pii_analysis["category"],
-            "sensitivity": pii_analysis["sensitivity"],
-            "user_id": current_user.id
-        }
-    )
+    # Step 4: Add to FAISS Vector Search Index (non-fatal if embedding model unavailable)
+    try:
+        search_service.add_document(
+            doc_id=doc_id,
+            text=extracted_text,
+            metadata={
+                "original_name": file.filename,
+                "category": pii_analysis["category"],
+                "sensitivity": pii_analysis["sensitivity"],
+                "user_id": current_user.id
+            }
+        )
+    except Exception as e:
+        print(f"[WARNING] FAISS indexing skipped for {doc_id}: {e}")
 
     # Step 5: Save metadata record in DB
     db_doc = Document(
@@ -712,9 +715,10 @@ async def get_security_status(
         .limit(5)
     )
     alerts = alert_res.scalars().all()
+    unresolved = [a for a in alerts if not a.is_resolved]
     
-    latest_risk = alerts[0].risk_score if alerts else 8
-    threat_level = "ELEVATED" if latest_risk > 60 else ("WARNING" if latest_risk > 30 else "OPTIMAL")
+    latest_risk = unresolved[0].risk_score if unresolved else 8
+    threat_level = "CRITICAL" if latest_risk >= 75 else ("ELEVATED" if latest_risk > 60 else ("WARNING" if latest_risk > 30 else "OPTIMAL"))
 
     return SecurityStatsOut(
         total_documents=total_docs,
@@ -727,6 +731,7 @@ async def get_security_status(
                 "severity": a.severity,
                 "score": a.risk_score,
                 "reasons": a.reasons,
+                "is_resolved": a.is_resolved,
                 "timestamp": a.timestamp.isoformat()
             }
             for a in alerts
@@ -736,9 +741,41 @@ async def get_security_status(
 @router.post("/security/telemetry", response_model=AnomalyAssessmentOut)
 async def evaluate_telemetry(
     data: dict,
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
 ):
     assessment = anomaly_service.assess_risk(data)
+
+    db.add(AuditLog(
+        user_id=current_user.id,
+        action=data.get("event_type", "ANOMALY_TRIGGERED" if assessment["is_anomaly"] else "NORMAL_TELEMETRY"),
+        ip_address="192.168.1.100" if data.get("ip_changed") else "127.0.0.1",
+        risk_score=assessment["risk_score"],
+        is_anomaly=assessment["is_anomaly"],
+        details={"telemetry": data, "assessment": assessment}
+    ))
+
+    if assessment["is_anomaly"]:
+        db.add(AnomalyAlert(
+            user_id=current_user.id,
+            severity=assessment["risk_level"],
+            risk_score=assessment["risk_score"],
+            reasons=assessment["reasons"],
+            is_resolved=False
+        ))
+    else:
+        # Normalize active alerts when normal behavior is verified
+        active_res = await db.execute(
+            select(AnomalyAlert).where(
+                AnomalyAlert.user_id == current_user.id,
+                AnomalyAlert.is_resolved == False
+            )
+        )
+        for alert in active_res.scalars().all():
+            alert.is_resolved = True
+
+    await db.commit()
+
     return AnomalyAssessmentOut(
         is_anomaly=assessment["is_anomaly"],
         anomaly_score=assessment["anomaly_score"],
