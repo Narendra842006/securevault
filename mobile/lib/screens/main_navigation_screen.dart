@@ -7,6 +7,7 @@ import 'home_tab.dart';
 import 'vault_tab.dart';
 import 'search_tab.dart';
 import 'security_tab.dart';
+import 'customer_profile_screen.dart';
 
 class MainNavigationScreen extends StatefulWidget {
   const MainNavigationScreen({super.key});
@@ -42,6 +43,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
       const VaultTab(),
       const SearchTab(),
       const SecurityTab(),
+      const CustomerProfileScreen(),
     ];
 
     return Scaffold(
@@ -78,6 +80,11 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
               icon: Icon(Icons.shield_outlined),
               activeIcon: Icon(Icons.shield),
               label: "Security",
+            ),
+            BottomNavigationBarItem(
+              icon: Icon(Icons.person_outline),
+              activeIcon: Icon(Icons.person),
+              label: "Profile",
             ),
           ],
         ),

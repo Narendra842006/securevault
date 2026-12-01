@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:provider/provider.dart';
 import '../core/theme.dart';
 import '../core/api_service.dart';
+import '../core/hash_service.dart';
 import '../models/models.dart';
 import '../providers/vault_provider.dart';
 import 'upload_modal.dart';
@@ -393,8 +395,82 @@ class VaultTab extends StatelessWidget {
                         ),
                       ),
                     ],
-                    if (doc.contentHash != null)
-                      _buildDetailRow("SHA-256 Seal", "${doc.contentHash!.substring(0, doc.contentHash!.length > 16 ? 16 : doc.contentHash!.length)}..."),
+                    if (doc.contentHash != null && doc.contentHash!.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: VaultTheme.surfaceElevated,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: VaultTheme.primaryCyan.withValues(alpha: 0.3)),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Row(
+                                  children: [
+                                    Icon(Icons.fingerprint, size: 16, color: VaultTheme.primaryCyan),
+                                    SizedBox(width: 6),
+                                    Text(
+                                      "SHA-256 Cryptographic Seal",
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.bold,
+                                        color: VaultTheme.primaryCyan,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                InkWell(
+                                  onTap: () {
+                                    Clipboard.setData(ClipboardData(text: doc.contentHash!));
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text("SHA-256 seal copied to clipboard!"),
+                                        backgroundColor: VaultTheme.statusSafe,
+                                        duration: Duration(seconds: 2),
+                                      ),
+                                    );
+                                  },
+                                  child: const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.copy, size: 12, color: VaultTheme.primaryCyan),
+                                      SizedBox(width: 4),
+                                      Text("Copy", style: TextStyle(fontSize: 11, color: VaultTheme.primaryCyan, fontWeight: FontWeight.bold)),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            SelectableText(
+                              Sha256Service.formatBlocks(doc.contentHash),
+                              style: const TextStyle(
+                                fontFamily: 'monospace',
+                                fontSize: 10,
+                                color: VaultTheme.textSecondary,
+                                letterSpacing: 0.5,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            const Row(
+                              children: [
+                                Icon(Icons.verified, size: 12, color: VaultTheme.statusSafe),
+                                SizedBox(width: 4),
+                                Text(
+                                  "Immutable content seal • Tamper-resistant",
+                                  style: TextStyle(fontSize: 10, color: VaultTheme.statusSafe, fontWeight: FontWeight.w600),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   const SizedBox(height: 20),
                   ElevatedButton.icon(
                     onPressed: isDecrypting
@@ -503,7 +579,35 @@ class VaultTab extends StatelessWidget {
                     ],
                   ),
                   const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      Icon(
+                        result['integrity_verified'] == true ? Icons.verified : Icons.warning_amber,
+                        color: result['integrity_verified'] == true ? VaultTheme.statusSafe : VaultTheme.statusDanger,
+                        size: 14,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        result['integrity_verified'] == true
+                            ? "SHA-256 Integrity Seal: Bit-Exact Match"
+                            : "SHA-256 Integrity: Mismatch Detected",
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: result['integrity_verified'] == true ? VaultTheme.statusSafe : VaultTheme.statusDanger,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
                   Text("Saved to device:\n${result['path']}", style: const TextStyle(fontSize: 11, color: VaultTheme.textMuted)),
+                  if (result['hash'] != null) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      "Checksum: ${Sha256Service.formatDisplay(result['hash']?.toString())}",
+                      style: const TextStyle(fontSize: 11, fontFamily: 'monospace', color: VaultTheme.textSecondary),
+                    ),
+                  ],
                 ],
               ),
             ),

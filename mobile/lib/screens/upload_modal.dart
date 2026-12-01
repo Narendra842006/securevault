@@ -68,6 +68,29 @@ class _UploadModalState extends State<UploadModal> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (doc.isDuplicate) ...[
+              Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: VaultTheme.primaryCyan.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: VaultTheme.primaryCyan.withValues(alpha: 0.3)),
+                ),
+                child: const Row(
+                  children: [
+                    Icon(Icons.inventory_2_outlined, size: 16, color: VaultTheme.primaryCyan),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        "SHA-256 Deduplication Hit: Identical file already protected in vault. Storage space conserved!",
+                        style: TextStyle(fontSize: 11, color: VaultTheme.primaryCyan, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             Text(
               doc.originalName,
               style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: VaultTheme.textPrimary),
@@ -125,6 +148,19 @@ class _UploadModalState extends State<UploadModal> {
                       ),
                     ],
                   ),
+                  if (doc.contentHash != null && doc.contentHash!.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text("SHA-256 Seal:", style: TextStyle(color: VaultTheme.textMuted, fontSize: 12)),
+                        Text(
+                          "${doc.contentHash!.substring(0, 8)}...${doc.contentHash!.substring(doc.contentHash!.length - 6)}",
+                          style: const TextStyle(fontFamily: 'monospace', color: VaultTheme.primaryCyan, fontSize: 11, fontWeight: FontWeight.bold),
+                        ),
+                      ],
+                    ),
+                  ],
                 ],
               ),
             ),

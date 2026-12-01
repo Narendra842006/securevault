@@ -10,6 +10,7 @@ class VaultDocument {
   final DateTime createdAt;
   final String? summaryPreview;
   final String? contentHash;
+  final bool isDuplicate;
 
   VaultDocument({
     required this.id,
@@ -23,6 +24,7 @@ class VaultDocument {
     required this.createdAt,
     this.summaryPreview,
     this.contentHash,
+    this.isDuplicate = false,
   });
 
   factory VaultDocument.fromJson(Map<String, dynamic> json) {
@@ -38,6 +40,7 @@ class VaultDocument {
       createdAt: DateTime.tryParse(json['created_at'] ?? '') ?? DateTime.now(),
       summaryPreview: json['summary_preview'],
       contentHash: json['content_hash'],
+      isDuplicate: json['is_duplicate'] ?? false,
     );
   }
 
@@ -99,6 +102,173 @@ class SecurityStats {
       activeThreatLevel: json['active_threat_level'] ?? 'OPTIMAL',
       latestAnomalyScore: json['latest_anomaly_score'] ?? 0,
       recentAlerts: json['recent_alerts'] ?? [],
+    );
+  }
+}
+
+class CustomerProfile {
+  final String id;
+  final String email;
+  final String fullName;
+  final String phone;
+  final String organization;
+  final DateTime createdAt;
+  final bool isActive;
+  final String kycStatus;
+  final String accountTier;
+  final int totalDocuments;
+  final int totalStorageBytes;
+  final int highSensitivityCount;
+  final Map<String, int> categoryBreakdown;
+  final String threatLevel;
+  final int riskScore;
+  final Map<String, bool> biometricsEnrolled;
+  final List<dynamic> recentActivity;
+
+  CustomerProfile({
+    required this.id,
+    required this.email,
+    required this.fullName,
+    required this.phone,
+    required this.organization,
+    required this.createdAt,
+    this.isActive = true,
+    this.kycStatus = "Verified Identity",
+    this.accountTier = "Enterprise Zero-Knowledge Vault",
+    this.totalDocuments = 0,
+    this.totalStorageBytes = 0,
+    this.highSensitivityCount = 0,
+    this.categoryBreakdown = const {},
+    this.threatLevel = "OPTIMAL",
+    this.riskScore = 0,
+    this.biometricsEnrolled = const {"fingerprint": false, "face_id": false},
+    this.recentActivity = const [],
+  });
+
+  String get formattedStorage {
+    if (totalStorageBytes < 1024) return '$totalStorageBytes B';
+    if (totalStorageBytes < 1024 * 1024) return '${(totalStorageBytes / 1024).toStringAsFixed(1)} KB';
+    return '${(totalStorageBytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+  }
+
+  String get initials {
+    if (fullName.trim().isEmpty) return email.isNotEmpty ? email[0].toUpperCase() : 'U';
+    final parts = fullName.trim().split(RegExp(r'\s+'));
+    if (parts.length > 1) {
+      return (parts[0][0] + parts[1][0]).toUpperCase();
+    }
+    return parts[0][0].toUpperCase();
+  }
+
+  factory CustomerProfile.fromJson(Map<String, dynamic> json) {
+    Map<String, int> cats = {};
+    if (json['category_breakdown'] is Map) {
+      (json['category_breakdown'] as Map).forEach((k, v) {
+        cats[k.toString()] = (v as num?)?.toInt() ?? 0;
+      });
+    }
+
+    Map<String, bool> bios = {"fingerprint": false, "face_id": false};
+    if (json['biometrics_enrolled'] is Map) {
+      (json['biometrics_enrolled'] as Map).forEach((k, v) {
+        bios[k.toString()] = v == true;
+      });
+    }
+
+    return CustomerProfile(
+      id: json['id'] ?? '',
+      email: json['email'] ?? '',
+      fullName: json['full_name'] ?? json['email']?.toString().split('@')[0] ?? 'User',
+      phone: json['phone'] ?? '+1 (555) 234-5678',
+      organization: json['organization'] ?? 'SecureVault Zero-Knowledge Cloud',
+      createdAt: DateTime.tryParse(json['created_at'] ?? '') ?? DateTime.now(),
+      isActive: json['is_active'] ?? true,
+      kycStatus: json['kyc_status'] ?? 'Verified Identity',
+      accountTier: json['account_tier'] ?? 'Enterprise Zero-Knowledge Vault',
+      totalDocuments: json['total_documents'] ?? 0,
+      totalStorageBytes: json['total_storage_bytes'] ?? 0,
+      highSensitivityCount: json['high_sensitivity_count'] ?? 0,
+      categoryBreakdown: cats,
+      threatLevel: json['threat_level'] ?? 'OPTIMAL',
+      riskScore: json['risk_score'] ?? 0,
+      biometricsEnrolled: bios,
+      recentActivity: json['recent_activity'] ?? [],
+    );
+  }
+
+  CustomerProfile copyWith({
+    String? fullName,
+    String? phone,
+    String? organization,
+    String? kycStatus,
+    String? accountTier,
+    int? totalDocuments,
+    int? totalStorageBytes,
+    int? highSensitivityCount,
+    Map<String, int>? categoryBreakdown,
+    String? threatLevel,
+    int? riskScore,
+    Map<String, bool>? biometricsEnrolled,
+  }) {
+    return CustomerProfile(
+      id: id,
+      email: email,
+      fullName: fullName ?? this.fullName,
+      phone: phone ?? this.phone,
+      organization: organization ?? this.organization,
+      createdAt: createdAt,
+      isActive: isActive,
+      kycStatus: kycStatus ?? this.kycStatus,
+      accountTier: accountTier ?? this.accountTier,
+      totalDocuments: totalDocuments ?? this.totalDocuments,
+      totalStorageBytes: totalStorageBytes ?? this.totalStorageBytes,
+      highSensitivityCount: highSensitivityCount ?? this.highSensitivityCount,
+      categoryBreakdown: categoryBreakdown ?? this.categoryBreakdown,
+      threatLevel: threatLevel ?? this.threatLevel,
+      riskScore: riskScore ?? this.riskScore,
+      biometricsEnrolled: biometricsEnrolled ?? this.biometricsEnrolled,
+      recentActivity: recentActivity,
+    );
+  }
+}
+
+class CustomerListItem {
+  final String id;
+  final String email;
+  final String fullName;
+  final DateTime createdAt;
+  final int totalDocuments;
+  final int totalStorageBytes;
+  final String threatLevel;
+
+  CustomerListItem({
+    required this.id,
+    required this.email,
+    required this.fullName,
+    required this.createdAt,
+    this.totalDocuments = 0,
+    this.totalStorageBytes = 0,
+    this.threatLevel = "OPTIMAL",
+  });
+
+  String get initials {
+    if (fullName.trim().isEmpty) return email.isNotEmpty ? email[0].toUpperCase() : 'U';
+    final parts = fullName.trim().split(RegExp(r'\s+'));
+    if (parts.length > 1) {
+      return (parts[0][0] + parts[1][0]).toUpperCase();
+    }
+    return parts[0][0].toUpperCase();
+  }
+
+  factory CustomerListItem.fromJson(Map<String, dynamic> json) {
+    return CustomerListItem(
+      id: json['id'] ?? '',
+      email: json['email'] ?? '',
+      fullName: json['full_name'] ?? json['email']?.toString().split('@')[0] ?? 'Customer',
+      createdAt: DateTime.tryParse(json['created_at'] ?? '') ?? DateTime.now(),
+      totalDocuments: json['total_documents'] ?? 0,
+      totalStorageBytes: json['total_storage_bytes'] ?? 0,
+      threatLevel: json['threat_level'] ?? 'OPTIMAL',
     );
   }
 }

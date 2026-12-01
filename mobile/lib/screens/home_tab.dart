@@ -8,6 +8,7 @@ import '../providers/vault_provider.dart';
 import '../providers/security_provider.dart';
 import 'biometric_setup_screen.dart';
 import 'upload_modal.dart';
+import 'customer_profile_screen.dart';
 
 class HomeTab extends StatelessWidget {
   final Function(int) onNavigateTab;
@@ -172,73 +173,6 @@ class HomeTab extends StatelessWidget {
     );
   }
 
-  void _showAccountDialog(BuildContext context, AuthProvider auth) {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: VaultTheme.surface,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: VaultTheme.primaryCyan.withValues(alpha: 0.15),
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(Icons.person, color: VaultTheme.primaryCyan, size: 22),
-            ),
-            const SizedBox(width: 10),
-            const Text("Account Profile", style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text("User: ${auth.userName}", style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-            const SizedBox(height: 4),
-            Text("Email: ${auth.userEmail}", style: const TextStyle(color: VaultTheme.textSecondary, fontSize: 13)),
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: VaultTheme.surfaceElevated,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: const Row(
-                children: [
-                  Icon(Icons.shield, color: VaultTheme.statusSafe, size: 16),
-                  SizedBox(width: 8),
-                  Text("Zero-Knowledge Isolated Vault", style: TextStyle(color: VaultTheme.statusSafe, fontSize: 12, fontWeight: FontWeight.w600)),
-                ],
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text("Close"),
-          ),
-          ElevatedButton.icon(
-            onPressed: () async {
-              Navigator.pop(ctx);
-              context.read<VaultProvider>().clear();
-              context.read<SecurityProvider>().clear();
-              await auth.logout();
-            },
-            icon: const Icon(Icons.logout, size: 16, color: Colors.white),
-            label: const Text("Log Out", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: VaultTheme.statusDanger,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
@@ -316,8 +250,15 @@ class HomeTab extends StatelessWidget {
                         ),
                         IconButton(
                           icon: const Icon(Icons.account_circle_outlined, color: VaultTheme.primaryCyan),
-                          tooltip: "Account / Logout",
-                          onPressed: () => _showAccountDialog(context, auth),
+                          tooltip: "Customer Profile",
+                          onPressed: () {
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => const CustomerProfileScreen(isModal: true),
+                              ),
+                            );
+                          },
                         ),
                       ],
                     ),

@@ -52,6 +52,7 @@ class ShareLinkOut(BaseModel):
 class SearchQuery(BaseModel):
     query: str
     top_k: Optional[int] = 5
+    user_id: Optional[str] = None
 
 class SearchResultOut(BaseModel):
     doc_id: str
@@ -75,3 +76,36 @@ class SecurityStatsOut(BaseModel):
     active_threat_level: str
     latest_anomaly_score: int
     recent_alerts: List[Dict[str, Any]]
+
+class UserProfileUpdate(BaseModel):
+    full_name: Optional[str] = None
+    phone: Optional[str] = None
+    organization: Optional[str] = None
+
+class CustomerListItemOut(BaseModel):
+    id: str
+    email: str
+    full_name: Optional[str] = None
+    created_at: datetime
+    total_documents: int = 0
+    total_storage_bytes: int = 0
+    threat_level: str = "OPTIMAL"
+
+class CustomerProfileOut(BaseModel):
+    id: str
+    email: str
+    full_name: Optional[str] = None
+    phone: Optional[str] = None
+    organization: Optional[str] = None
+    created_at: datetime
+    is_active: bool = True
+    kyc_status: str = "Verified Identity"
+    account_tier: str = "Enterprise Zero-Knowledge Vault"
+    total_documents: int = 0
+    total_storage_bytes: int = 0
+    high_sensitivity_count: int = 0
+    category_breakdown: Dict[str, int] = {}
+    threat_level: str = "OPTIMAL"
+    risk_score: int = 0
+    biometrics_enrolled: Dict[str, bool] = {"fingerprint": False, "face_id": False}
+    recent_activity: List[Dict[str, Any]] = []

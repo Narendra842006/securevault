@@ -3,6 +3,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../core/api_service.dart';
 import '../core/biometric_service.dart';
+import '../models/models.dart';
 
 class AuthProvider extends ChangeNotifier {
   final ApiService _api = ApiService();
@@ -19,6 +20,11 @@ class AuthProvider extends ChangeNotifier {
   bool _isFingerprintEnrolled = false;
   bool _isFaceLockEnrolled = false;
 
+  CustomerProfile? _currentProfile;
+  CustomerProfile? _selectedCustomerProfile;
+  List<CustomerListItem> _allCustomers = [];
+  bool _isProfileLoading = false;
+
   bool get isAuthenticated => _isAuthenticated;
   bool get isBiometricLocked => _isBiometricLocked;
   bool get isLoading => _isLoading;
@@ -28,6 +34,11 @@ class AuthProvider extends ChangeNotifier {
   bool get isFingerprintEnrolled => _isFingerprintEnrolled;
   bool get isFaceLockEnrolled => _isFaceLockEnrolled;
   bool get hasAnyBiometricEnrolled => _isFingerprintEnrolled || _isFaceLockEnrolled;
+
+  CustomerProfile? get currentProfile => _currentProfile;
+  CustomerProfile? get selectedCustomerProfile => _selectedCustomerProfile;
+  List<CustomerListItem> get allCustomers => _allCustomers;
+  bool get isProfileLoading => _isProfileLoading;
 
   AuthProvider() {
     _checkInitialAuth();
@@ -184,11 +195,86 @@ class AuthProvider extends ChangeNotifier {
     }
   }
 
+  Future<void> fetchCurrentProfile() async {
+    _isProfileLoading = true;
+    notifyListeners();
+    try {
+      _currentProfile = await _api.getCustomerProfile();
+      if (_currentProfile != null) {
+        _userName = _currentProfile!.fullName;
+        _userEmail = _currentProfile!.email;
+      }
+    } catch (e) {
+      debugPrint("Error fetching current customer profile: $e");
+    } finally {
+      _isProfileLoading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> fetchAllCustomers() async {
+    try {
+      _allCustomers = await _api.getAllCustomers();
+      notifyListeners();
+    } catch (e) {
+      debugPrint("Error fetching all customers: $e");
+    }
+  }
+
+  Future<void> selectIndividualCustomer(String customerId) async {
+    _isProfileLoading = true;
+    notifyListeners();
+    try {
+      _selectedCustomerProfile = await _api.getCustomerProfile(userId: customerId);
+    } catch (e) {
+      debugPrint("Error fetching individual customer profile: $e");
+    } finally {
+      _isProfileLoading = false;
+      notifyListeners();
+    }
+  }
+
+  void clearSelectedCustomer() {
+    _selectedCustomerProfile = null;
+    notifyListeners();
+  }
+
+  Future<bool> updateProfile({
+    required String fullName,
+    String? phone,
+    String? organization,
+  }) async {
+    _isLoading = true;
+    notifyListeners();
+    try {
+      final success = await _api.updateCustomerProfile(
+        fullName: fullName,
+        phone: phone,
+        organization: organization,
+      );
+      if (success) {
+        _userName = fullName.trim();
+        await fetchCurrentProfile();
+      }
+      _isLoading = false;
+      notifyListeners();
+      return success;
+    } catch (e) {
+      _errorMessage = e.toString();
+      _isLoading = false;
+      notifyListeners();
+      return false;
+    }
+  }
+
   Future<void> logout() async {
     await _api.logout();
     _isAuthenticated = false;
     _userName = "User";
     _userEmail = "";
+    _currentProfile = null;
+    _selectedCustomerProfile = null;
+    _allCustomers = [];
     notifyListeners();
   }
 }
